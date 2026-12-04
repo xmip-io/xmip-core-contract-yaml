@@ -1,6 +1,6 @@
 # xmip-core-contract-yaml
 
-YAML content contract: well-formed always, holding the keys and types a layout names when a Location binds one. A technology of [xmip-core-contract](https://github.com/IlleNilsson/xmip-core-contract).
+YAML content contract: well-formed always, holding the keys and types a layout names when a Location binds one. A technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
 
 Every text is held to a budget before it is built (`budget`): the copies its
 aliases make may weigh at most 100 000 nodes and scalar bytes, and it may nest
@@ -28,4 +28,4 @@ holds that the declaration builds nothing the contract capability does not.
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
