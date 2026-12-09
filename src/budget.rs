@@ -148,10 +148,10 @@ mod tests {
 
     #[test]
     fn billion_laughs_is_refused_at_the_alias_that_crosses_the_budget() {
-        let refused = load(&laughs(10)).expect_err("a billion nodes");
+        let refused = load(&laughs(10)).expect_err("billion laughs should be refused");
         assert!(refused.info().contains("aliases copy past"), "{refused}");
         assert_eq!(refused.marker().line(), 6, "the fifth level crosses it");
-        let shared = load(&laughs(3)).expect("a hundred copies");
+        let shared = load(&laughs(3)).expect("a hundred copies should load");
         assert_eq!(shared.len(), 1);
     }
 
@@ -161,7 +161,7 @@ mod tests {
         let stream = contract::fixture::stream_as(&laughs(10), None);
         let verdict = crate::YamlContract::new()
             .validate(&stream)
-            .expect("answers");
+            .expect("the Stream should be judged");
         assert!(!verdict.valid);
         assert!(verdict.issues[0].message.contains("aliases copy past"));
         assert!(crate::first_document(&stream).is_err());
@@ -171,7 +171,7 @@ mod tests {
     fn an_honest_shared_block_and_its_merge_key_load() {
         let text = "base: &base\n  image: x\n  retries: 3\njob1:\n  <<: *base\n\
                     job2:\n  <<: *base\n  retries: 5\n";
-        let documents = load(text).expect("loads");
+        let documents = load(text).expect("an honest shared block should load");
         assert_eq!(documents[0]["job1"]["<<"]["image"].as_str(), Some("x"));
     }
 
@@ -180,7 +180,7 @@ mod tests {
         let flow = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
         assert!(load(&flow).is_err(), "the scanner's own limit");
         let block = format!("{}x", "- ".repeat(10_000));
-        let refused = load(&block).expect_err("deep");
+        let refused = load(&block).expect_err("ten thousand levels should be refused");
         assert!(
             refused.info().contains("nests past the 64 levels"),
             "{refused}"
@@ -190,7 +190,7 @@ mod tests {
         assert!(load("a: &a [*a, *a]").is_ok(), "an alias to an open anchor");
         let sixty = format!("{}{}", "[".repeat(60), "]".repeat(60));
         let chained = format!("a: &a {sixty}\nb: &b [[*a]]\nc: [[*b]]");
-        let refused = load(&chained).expect_err("copies nest deeper");
+        let refused = load(&chained).expect_err("copies nesting past the cap should be refused");
         assert_eq!(refused.marker().line(), 3, "{refused}");
         assert!(load(&format!("a: &a {sixty}\nb: &b [[*a]]")).is_ok());
     }
