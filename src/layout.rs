@@ -149,9 +149,8 @@ fn collect(
         }
         match key.as_str() {
             Some(key) => path.push_str(key),
-            None => {
-                write!(path, "{key:?}").expect("writing into a String should not fail");
-            }
+            None => write!(path, "{key:?}")
+                .map_err(|error| ContractError::new(format!("a key cannot be written: {error}")))?,
         }
         match value {
             Yaml::Hash(nested) => collect(nested, path, into)?,

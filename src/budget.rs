@@ -75,14 +75,14 @@ impl Budget {
         };
         match event {
             Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
-                deep(self.open.len() + 1)?;
+                deep(self.open.len().saturating_add(1))?;
                 self.open.push((anchor, Size::default()));
             }
             Event::SequenceEnd | Event::MappingEnd => {
                 if let Some((anchor, inside)) = self.open.pop() {
                     let size = Size {
                         weight: inside.weight.saturating_add(1),
-                        height: inside.height + 1,
+                        height: inside.height.saturating_add(1),
                     };
                     self.node(anchor, size);
                 }
@@ -100,7 +100,7 @@ impl Budget {
                     weight: 1,
                     height: 0,
                 });
-                deep(self.open.len() + size.height)?;
+                deep(self.open.len().saturating_add(size.height))?;
                 self.copied = self.copied.saturating_add(size.weight);
                 if self.copied > ALIAS_BUDGET {
                     return Err(ScanError::new_string(

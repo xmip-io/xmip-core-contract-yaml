@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// A Party's Stream is read here, so no count or index taken from it wraps or
+// panics; the tests' own made-up input is left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The YAML content contract — a technology of `xmip-core-contract`.
 //!
@@ -170,7 +176,11 @@ fn malformed(error: &ScanError) -> ValidationResult {
     ValidationResult::of(vec![ValidationIssue::at(
         "malformed",
         format!("not valid YAML: {}", error.info()),
-        format!("line {} column {}", marker.line(), marker.col() + 1),
+        format!(
+            "line {} column {}",
+            marker.line(),
+            marker.col().saturating_add(1)
+        ),
     )])
 }
 
