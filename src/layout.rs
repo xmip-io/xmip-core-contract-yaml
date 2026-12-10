@@ -14,6 +14,8 @@
 //! capability's, shared with the TOML layout (ADR-0044); what is YAML's is
 //! whether a YAML value is of a kind, and what YAML calls a value.
 
+use std::fmt::Write as _;
+
 use contract::layout::{Kind, Required};
 use contract::{ContractError, ValidationIssue};
 use yaml_rust2::Yaml;
@@ -71,6 +73,9 @@ fn is_timestamp(text: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     required: Vec<Required>,
+    /// Each required key's path as the mapping keys a lookup walks, built
+    /// once at bind time rather than at every Stream.
+    keys: Vec<Vec<Yaml>>,
 }
 
 impl Layout {
@@ -84,7 +89,7 @@ impl Layout {
             .map_err(|error| ContractError::new(format!("the layout is not YAML: {error}")))?;
         let mut required = Vec::new();
         match documents.first() {
-            Some(Yaml::Hash(_)) => collect(&documents[0], "", &mut required)?,
+            Some(Yaml::Hash(entries)) => collect(entries, &mut String::new(), &mut required)?,
             Some(other) => {
                 return Err(ContractError::new(format!(
                     "the layout is {}; a layout is a mapping",
@@ -93,7 +98,17 @@ impl Layout {
             }
             None => {}
         }
-        Ok(Self { required })
+        let keys = required
+            .iter()
+            .map(|required| {
+                required
+                    .path
+                    .split('.')
+                    .map(|segment| Yaml::String(segment.to_string()))
+                    .collect()
+            })
+            .collect();
+        Ok(Self { required, keys })
     }
 
     /// The keys required, in layout order.
@@ -108,7 +123,8 @@ impl Layout {
     pub fn check(&self, document: &Yaml) -> Vec<ValidationIssue> {
         self.required
             .iter()
-            .filter_map(|required| match lookup(document, &required.path) {
+            .zip(&self.keys)
+            .filter_map(|(required, keys)| match lookup(document, keys) {
                 None => Some(required.missing()),
                 Some(value) if !holds(required.kind, value) => {
                     Some(required.mismatched(name_of(value)))
@@ -119,40 +135,46 @@ impl Layout {
     }
 }
 
-fn collect(mapping: &Yaml, prefix: &str, into: &mut Vec<Required>) -> Result<(), ContractError> {
-    let Yaml::Hash(entries) = mapping else {
-        return Ok(());
-    };
+/// Every leaf of `entries` into `into`, each by its dotted path; `path` is
+/// the mapping's own, one buffer grown and cut back as the walk goes.
+fn collect(
+    entries: &yaml_rust2::yaml::Hash,
+    path: &mut String,
+    into: &mut Vec<Required>,
+) -> Result<(), ContractError> {
+    let base = path.len();
     for (key, value) in entries {
-        let key = key
-            .as_str()
-            .map_or_else(|| format!("{key:?}"), str::to_string);
-        let path = if prefix.is_empty() {
-            key
-        } else {
-            format!("{prefix}.{key}")
-        };
-        match value {
-            Yaml::Hash(_) => collect(value, &path, into)?,
-            Yaml::String(name) => match Kind::named(name) {
-                Some(kind) => into.push(Required { path, kind }),
-                None => return Err(Kind::unknown(&path, name)),
-            },
-            other => return Err(Kind::not_a_name(&path, name_of(other))),
+        if base > 0 {
+            path.push('.');
         }
+        match key.as_str() {
+            Some(key) => path.push_str(key),
+            None => write!(path, "{key:?}")
+                .map_err(|error| ContractError::new(format!("a key cannot be written: {error}")))?,
+        }
+        match value {
+            Yaml::Hash(nested) => collect(nested, path, into)?,
+            Yaml::String(name) => match Kind::named(name) {
+                Some(kind) => into.push(Required {
+                    path: path.clone(),
+                    kind,
+                }),
+                None => return Err(Kind::unknown(path, name)),
+            },
+            other => return Err(Kind::not_a_name(path, name_of(other))),
+        }
+        path.truncate(base);
     }
     Ok(())
 }
 
-fn lookup<'a>(document: &'a Yaml, path: &str) -> Option<&'a Yaml> {
-    let mut current = document;
-    for segment in path.split('.') {
-        let Yaml::Hash(entries) = current else {
-            return None;
-        };
-        current = entries.get(&Yaml::String(segment.to_string()))?;
-    }
-    Some(current)
+/// The value the mapping `keys` lead to, through mappings only.
+fn lookup<'a>(document: &'a Yaml, keys: &[Yaml]) -> Option<&'a Yaml> {
+    keys.iter()
+        .try_fold(document, |current, key| match current {
+            Yaml::Hash(entries) => entries.get(key),
+            _ => None,
+        })
 }
 
 #[cfg(test)]
@@ -161,16 +183,16 @@ mod tests {
 
     fn document(text: &str) -> Yaml {
         crate::budget::load(text)
-            .expect("yaml")
+            .expect("the document should parse")
             .into_iter()
             .next()
-            .expect("a document")
+            .expect("the text should hold a document")
     }
 
     #[test]
     fn a_layout_lists_its_keys_by_dotted_path() {
         let layout = Layout::parse("service:\n  name: string\n  port: integer\nmodules: array")
-            .expect("a layout");
+            .expect("the layout should load");
         let paths: Vec<(&str, Kind)> = layout
             .required()
             .iter()
@@ -184,16 +206,21 @@ mod tests {
                 ("modules", Kind::Array)
             ]
         );
-        assert_eq!(Layout::parse("").expect("empty").required(), []);
+        assert_eq!(
+            Layout::parse("")
+                .expect("an empty layout should load")
+                .required(),
+            []
+        );
     }
 
     #[test]
     fn an_unknown_type_a_leaf_that_is_not_a_name_or_a_non_mapping_is_refused() {
-        let unknown = Layout::parse("port: number").expect_err("refused");
+        let unknown = Layout::parse("port: number").expect_err("the text should be refused");
         assert!(unknown.message.contains("port asks for \"number\""));
-        let not_a_name = Layout::parse("port: 80").expect_err("refused");
+        let not_a_name = Layout::parse("port: 80").expect_err("the text should be refused");
         assert!(not_a_name.message.contains("port is integer"));
-        let sequence = Layout::parse("- a\n- b").expect_err("refused");
+        let sequence = Layout::parse("- a\n- b").expect_err("the text should be refused");
         assert!(sequence.message.contains("a layout is a mapping"));
         assert!(Layout::parse("a: [1, 2").is_err());
     }
@@ -203,7 +230,7 @@ mod tests {
         let layout = Layout::parse(
             "service:\n  name: string\n  port: integer\nstarted: datetime\nratio: float",
         )
-        .expect("a layout");
+        .expect("the layout should load");
         let issues = layout.check(&document("service:\n  name: 1\n  port: 80\nratio: 0.5"));
         assert_eq!(issues.len(), 2, "{issues:?}");
         assert_eq!(issues[0].code, "type");
@@ -235,7 +262,13 @@ mod tests {
         ] {
             let value = &document[key];
             assert_eq!(name_of(value), name);
-            assert!(holds(Kind::named(name).expect("kind"), value), "{name}");
+            assert!(
+                holds(
+                    Kind::named(name).expect("every value name should be a layout kind"),
+                    value
+                ),
+                "{name}"
+            );
         }
         assert_eq!(name_of(&document["n"]), "null");
         assert!(!holds(Kind::String, &document["i"]));

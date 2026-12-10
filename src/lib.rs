@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// A Party's Stream is read here, so no count or index taken from it wraps or
+// panics; the tests' own made-up input is left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The YAML content contract — a technology of `xmip-core-contract`.
 //!
@@ -44,6 +50,7 @@ const REPRESENTATION: &str = "application/yaml";
 
 /// The YAML contract, bare or bound to a layout.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct YamlContract {
     descriptor: ContractDescriptor,
     layout: Option<Layout>,
@@ -55,7 +62,7 @@ impl YamlContract {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            descriptor: descriptor("yaml"),
+            descriptor: descriptor("yaml".to_string()),
             layout: None,
         }
     }
@@ -65,7 +72,7 @@ impl YamlContract {
     #[must_use]
     pub fn with_layout(name: &str, layout: Layout) -> Self {
         Self {
-            descriptor: descriptor(&format!("yaml:{name}")),
+            descriptor: descriptor(format!("yaml:{name}")),
             layout: Some(layout),
         }
     }
@@ -85,9 +92,9 @@ impl Default for YamlContract {
 }
 
 #[cfg(feature = "default")]
-fn descriptor(id: &str) -> ContractDescriptor {
+fn descriptor(id: String) -> ContractDescriptor {
     ContractDescriptor {
-        id: ContractId(id.to_string()),
+        id: ContractId(id),
         version: "1".to_string(),
         representation: REPRESENTATION.to_string(),
     }
@@ -107,9 +114,7 @@ impl Contract for YamlContract {
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
-        let text = contract::text(stream)?.map_err(|error| ContractError {
-            message: format!("not UTF-8 text: {error}"),
-        })?;
+        let text = utf8(stream)?;
         let documents = match budget::load(text) {
             Ok(documents) => documents,
             Err(error) => return Ok(malformed(&error)),
@@ -131,7 +136,7 @@ impl Contract for YamlContract {
 
 #[cfg(feature = "default")]
 fn is_yaml_media_type(media_type: &str) -> bool {
-    let essence = media_type.split(';').next().unwrap_or("").trim();
+    let essence = contract::media::essence(media_type);
     ["application/yaml", "application/x-yaml", "text/yaml"]
         .iter()
         .any(|known| essence.eq_ignore_ascii_case(known))
@@ -171,13 +176,18 @@ fn malformed(error: &ScanError) -> ValidationResult {
     ValidationResult::of(vec![ValidationIssue::at(
         "malformed",
         format!("not valid YAML: {}", error.info()),
-        format!("line {} column {}", marker.line(), marker.col() + 1),
+        format!(
+            "line {} column {}",
+            marker.line(),
+            marker.col().saturating_add(1)
+        ),
     )])
 }
 
 /// Loads the contract a Location names: `yaml` or an empty reference is the
 /// bare contract, anything else is the path of a layout file.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct YamlFactory;
 
 #[cfg(feature = "default")]
@@ -195,15 +205,14 @@ impl ContractFactory for YamlFactory {
         if reference.is_empty() || reference == self.technology() {
             return Ok(Box::new(YamlContract::new()));
         }
-        let text = std::fs::read_to_string(reference).map_err(|error| ContractError {
-            message: format!("cannot read layout {reference}: {error}"),
+        let text = std::fs::read_to_string(reference).map_err(|error| {
+            ContractError::new(format!("cannot read layout {reference}: {error}"))
         })?;
-        let layout = Layout::parse(&text).map_err(|error| ContractError {
-            message: format!("layout {reference}: {error}"),
-        })?;
+        let layout = Layout::parse(&text)
+            .map_err(|error| ContractError::new(format!("layout {reference}: {error}")))?;
         let name = std::path::Path::new(reference)
             .file_stem()
-            .and_then(|stem| stem.to_str())
+            .and_then(std::ffi::OsStr::to_str)
             .unwrap_or(reference);
         Ok(Box::new(YamlContract::with_layout(name, layout)))
     }
@@ -216,13 +225,15 @@ impl ContractFactory for YamlFactory {
 /// The Stream is not UTF-8 or not YAML.
 #[cfg(feature = "default")]
 pub fn first_document(stream: &Stream) -> Result<Option<Yaml>, ContractError> {
-    let text = contract::text(stream)?.map_err(|error| ContractError {
-        message: format!("not UTF-8 text: {error}"),
-    })?;
-    let documents = budget::load(text).map_err(|error| ContractError {
-        message: format!("not valid YAML: {error}"),
-    })?;
+    let documents = budget::load(utf8(stream)?)
+        .map_err(|error| ContractError::new(format!("not valid YAML: {error}")))?;
     Ok(documents.into_iter().next())
+}
+
+/// The Stream's bytes as text, or the error that says they are not.
+#[cfg(feature = "default")]
+fn utf8(stream: &Stream) -> Result<&str, ContractError> {
+    contract::text(stream)?.map_err(|error| ContractError::new(format!("not UTF-8 text: {error}")))
 }
 
 #[cfg(test)]
@@ -232,7 +243,7 @@ mod tests {
     use xcore::StreamId;
 
     fn service_layout() -> Layout {
-        Layout::parse("service:\n  name: string\n  port: integer").expect("a layout")
+        Layout::parse("service:\n  name: string\n  port: integer").expect("the layout should load")
     }
 
     #[test]
@@ -242,11 +253,11 @@ mod tests {
         assert_eq!(bare.descriptor().id.0, "yaml");
         let held = bare
             .validate(&stream("any:\n  shape: true\n---\nsecond: 1", None))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(held.valid, "{:?}", held.issues);
         let broken = bare
             .validate(&stream("service:\n  name: a\n  port: [1, 2\n", None))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(!broken.valid);
         assert_eq!(broken.issues[0].code, "malformed");
         assert!(
@@ -274,11 +285,11 @@ mod tests {
                 "service:\n  name: edge\n  port: 80\nextra: 1",
                 None,
             ))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(held.valid, "{:?}", held.issues);
         let departed = bound
             .validate(&stream("service:\n  name: 1", None))
-            .expect("validates");
+            .expect("the Stream should be judged");
         assert!(!departed.valid);
         let codes: Vec<(&str, Option<&str>)> = departed
             .issues
@@ -292,14 +303,19 @@ mod tests {
                 ("required", Some("service.port"))
             ]
         );
-        let empty = bound.validate(&stream("", None)).expect("validates");
+        let empty = bound
+            .validate(&stream("", None))
+            .expect("the Stream should be judged");
         assert_eq!(empty.issues[0].message, "the Stream holds no document");
     }
 
     #[test]
     fn identifies_by_media_type_or_by_the_first_line() {
         let bare = YamlContract::new();
-        let is = |text: &str, media: Option<&str>| bare.identify(&stream(text, media)).expect("ok");
+        let is = |text: &str, media: Option<&str>| {
+            bare.identify(&stream(text, media))
+                .expect("the Stream should be looked at")
+        };
         assert!(is("x", Some("application/yaml")));
         assert!(is("x", Some("application/x-yaml")));
         assert!(is("x", Some("text/yaml; charset=utf-8")));
@@ -317,35 +333,63 @@ mod tests {
     fn the_factory_loads_bare_and_bound_and_refuses_a_bad_layout() {
         let factory = YamlFactory;
         assert_eq!(factory.technology(), "yaml");
-        assert_eq!(factory.load("").expect("bare").descriptor().id.0, "yaml");
         assert_eq!(
-            factory.load("yaml").expect("bare").descriptor().id.0,
+            factory
+                .load("")
+                .expect("an empty reference should load the bare contract")
+                .descriptor()
+                .id
+                .0,
+            "yaml"
+        );
+        assert_eq!(
+            factory
+                .load("yaml")
+                .expect("the technology's name should load the bare contract")
+                .descriptor()
+                .id
+                .0,
             "yaml"
         );
         let dir = file::temporary::Folder::new("contract-yaml");
         let file = dir.join("service.layout.yaml");
-        std::fs::write(&file, "service:\n  name: string").expect("write layout");
-        let bound = factory.load(file.to_str().expect("path")).expect("bound");
+        std::fs::write(&file, "service:\n  name: string")
+            .expect("the layout file should be written");
+        let bound = factory
+            .load(file.to_str().expect("the temporary path should be UTF-8"))
+            .expect("the reference should open the bound contract");
         assert_eq!(bound.descriptor().id.0, "yaml:service.layout");
         let bad = dir.join("bad.layout.yaml");
-        std::fs::write(&bad, "service:\n  name: text").expect("write layout");
+        std::fs::write(&bad, "service:\n  name: text").expect("the layout file should be written");
         let refused = factory
-            .load(bad.to_str().expect("path"))
+            .load(bad.to_str().expect("the temporary path should be UTF-8"))
             .err()
-            .expect("refused");
+            .expect("a layout naming an unknown type should be refused");
         assert!(refused.message.contains("service.name asks for \"text\""));
         assert!(
             factory
-                .load(dir.join("missing.yaml").to_str().expect("path"))
+                .load(
+                    dir.join("missing.yaml")
+                        .to_str()
+                        .expect("the temporary path should be UTF-8")
+                )
                 .is_err()
         );
     }
 
     #[test]
     fn the_first_document_comes_back_as_a_value() {
-        let first = first_document(&stream("a: 1\n---\nb: 2", None)).expect("yaml");
-        assert_eq!(first.expect("a document")["a"].as_i64(), Some(1));
-        assert!(first_document(&stream("", None)).expect("yaml").is_none());
+        let first =
+            first_document(&stream("a: 1\n---\nb: 2", None)).expect("the Stream should be YAML");
+        assert_eq!(
+            first.expect("the Stream should hold a document")["a"].as_i64(),
+            Some(1)
+        );
+        assert!(
+            first_document(&stream("", None))
+                .expect("the Stream should be YAML")
+                .is_none()
+        );
         assert!(first_document(&stream("a: [", None)).is_err());
     }
 
@@ -361,7 +405,7 @@ mod tests {
                 &[given("reference", "/no/such/service.yaml")],
             )
             .err()
-            .expect("an unread file is refused");
+            .expect("an unread file should be refused");
         assert!(
             unread.message.contains("/no/such/service.yaml"),
             "{}",
@@ -370,7 +414,7 @@ mod tests {
         let refused = YamlFactory
             .open(Applies::Send, &[given("unheard_of", "x")])
             .err()
-            .expect("an unknown setting is refused");
+            .expect("an unknown setting should be refused");
         assert!(
             refused.message.contains("unheard_of"),
             "{}",
