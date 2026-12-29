@@ -46,7 +46,7 @@ use xcore::settings::Settings;
 use yaml_rust2::{ScanError, Yaml};
 
 #[cfg(feature = "default")]
-const REPRESENTATION: &str = "application/yaml";
+const REPRESENTATION: &str = codec::mime::YAML;
 
 /// The YAML contract, bare or bound to a layout.
 #[cfg(feature = "default")]
@@ -137,7 +137,7 @@ impl Contract for YamlContract {
 #[cfg(feature = "default")]
 fn is_yaml_media_type(media_type: &str) -> bool {
     let essence = contract::media::essence(media_type);
-    ["application/yaml", "application/x-yaml", "text/yaml"]
+    [codec::mime::YAML, "application/x-yaml", "text/yaml"]
         .iter()
         .any(|known| essence.eq_ignore_ascii_case(known))
         || essence.ends_with("+yaml")
@@ -316,10 +316,10 @@ mod tests {
             bare.identify(&stream(text, media))
                 .expect("the Stream should be looked at")
         };
-        assert!(is("x", Some("application/yaml")));
+        assert!(is("x", Some(codec::mime::YAML)));
         assert!(is("x", Some("application/x-yaml")));
         assert!(is("x", Some("text/yaml; charset=utf-8")));
-        assert!(!is("a: 1", Some("text/csv")));
+        assert!(!is("a: 1", Some(codec::mime::CSV)));
         assert!(is("# comment\n\n---\nservice:\n  name: a", None));
         assert!(is("name: a", None));
         assert!(is("- one\n- two", None));
