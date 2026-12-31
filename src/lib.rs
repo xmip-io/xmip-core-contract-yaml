@@ -39,7 +39,7 @@ use contract::{
 #[cfg(feature = "default")]
 use layout::Layout;
 #[cfg(feature = "default")]
-use stream::XmipStream;
+use stream::BaseStream;
 #[cfg(feature = "default")]
 use xcore::settings::Settings;
 #[cfg(feature = "default")]
@@ -106,14 +106,14 @@ impl Contract for YamlContract {
         &self.descriptor
     }
 
-    fn identify(&self, stream: &XmipStream) -> Result<bool, ContractError> {
+    fn identify(&self, stream: &BaseStream) -> Result<bool, ContractError> {
         if let Some(media_type) = stream.media_type() {
             return Ok(is_yaml_media_type(media_type));
         }
         Ok(contract::text(stream)?.is_ok_and(looks_like_yaml))
     }
 
-    fn validate(&self, stream: &XmipStream) -> Result<ValidationResult, ContractError> {
+    fn validate(&self, stream: &BaseStream) -> Result<ValidationResult, ContractError> {
         let text = utf8(stream)?;
         let documents = match budget::load(text) {
             Ok(documents) => documents,
@@ -224,7 +224,7 @@ impl ContractFactory for YamlFactory {
 /// # Errors
 /// The Stream is not UTF-8 or not YAML.
 #[cfg(feature = "default")]
-pub fn first_document(stream: &XmipStream) -> Result<Option<Yaml>, ContractError> {
+pub fn first_document(stream: &BaseStream) -> Result<Option<Yaml>, ContractError> {
     let documents = budget::load(utf8(stream)?)
         .map_err(|error| ContractError::new(format!("not valid YAML: {error}")))?;
     Ok(documents.into_iter().next())
@@ -232,7 +232,7 @@ pub fn first_document(stream: &XmipStream) -> Result<Option<Yaml>, ContractError
 
 /// The Stream's bytes as text, or the error that says they are not.
 #[cfg(feature = "default")]
-fn utf8(stream: &XmipStream) -> Result<&str, ContractError> {
+fn utf8(stream: &BaseStream) -> Result<&str, ContractError> {
     contract::text(stream)?.map_err(|error| ContractError::new(format!("not UTF-8 text: {error}")))
 }
 
@@ -240,6 +240,7 @@ fn utf8(stream: &XmipStream) -> Result<&str, ContractError> {
 mod tests {
     use super::*;
     use contract::fixture::stream_as as stream;
+    use stream::XmipStream;
     use xcore::XmipStreamId;
 
     fn service_layout() -> Layout {
